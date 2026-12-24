@@ -1,3 +1,4 @@
+import glob
 import io
 import os
 import time
@@ -20,6 +21,10 @@ app.add_middleware(
 )
 
 MODEL_PATH = os.environ.get("MODEL_PATH", "best.onnx")
+if not os.path.exists(MODEL_PATH):
+    found = sorted(glob.glob("*.onnx"))
+    if found:
+        MODEL_PATH = found[0]
 INPUT_SIZE = int(os.environ.get("INPUT_SIZE", "640"))
 
 session = None
@@ -29,6 +34,9 @@ output_name = None
 if os.path.exists(MODEL_PATH):
     opts = ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    opts.intra_op_num_threads = 2
+    opts.inter_op_num_threads = 1
+    opts.enable_mem_pattern = True
     session = ort.InferenceSession(MODEL_PATH, sess_options=opts, providers=["CPUExecutionProvider"])
     input_name = session.get_inputs()[0].name
     output_name = session.get_outputs()[0].name
@@ -80,19 +88,18 @@ def health():
 @app.post("/detect")
 async def detect(
     file: UploadFile = File(...),
-    conf: float = Query(0.30, ge=0.05, le=0.95),
+    conf: float = Query(0.50, ge=0.05, le=0.95),
     iou: float = Query(0.45, ge=0.10, le=0.95),
     classes: str = Query("helmet,no_helmet"),
 ):
     if session is None:
-        return {"detections": [], "ms": 0, "error": "best.onnx not found in Space"}
+        return {"detections": [], "ms": 0, "error": "ไม่พบไฟล์โมเดล .onnx บนเซิร์ฟเวอร์"}
 
     t0 = time.perf_counter()
     raw_bytes = await file.read()
     img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
     src_w, src_h = img.size
 
-    # Ultralytics gray letterbox (#727272)
     scale = min(INPUT_SIZE / src_w, INPUT_SIZE / src_h)
     nw, nh = int(round(src_w * scale)), int(round(src_h * scale))
     pad_x, pad_y = (INPUT_SIZE - nw) // 2, (INPUT_SIZE - nh) // 2
@@ -106,7 +113,7 @@ async def detect(
     out = session.run([output_name], {input_name: tensor})[0]
     preds = out[0]
     if preds.shape[0] < preds.shape[1]:
-        preds = preds.T  # (8400, 4 + nc)
+        preds = preds.T
 
     class_names = [c.strip() for c in classes.split(",") if c.strip()]
     scores = preds[:, 4:]
